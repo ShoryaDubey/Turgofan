@@ -1,0 +1,302 @@
+# PIPELINE DEFINITION
+# Name: turbofan-rul-pipeline
+# Description: Train and evaluate turbofan predictive maintenance model
+components:
+  comp-evaluate-model-op:
+    executorLabel: exec-evaluate-model-op
+    inputDefinitions:
+      parameters:
+        data_path:
+          parameterType: STRING
+        model_path:
+          parameterType: STRING
+  comp-inference-op:
+    executorLabel: exec-inference-op
+    inputDefinitions:
+      parameters:
+        data_path:
+          parameterType: STRING
+        engine_id:
+          defaultValue: 1.0
+          isOptional: true
+          parameterType: NUMBER_INTEGER
+        model_path:
+          parameterType: STRING
+  comp-preprocess-data-op:
+    executorLabel: exec-preprocess-data-op
+    inputDefinitions:
+      parameters:
+        local_zip_path:
+          defaultValue: /mnt/data/CMAPSSData.zip
+          isOptional: true
+          parameterType: STRING
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+  comp-train-model-op:
+    executorLabel: exec-train-model-op
+    inputDefinitions:
+      parameters:
+        data_path:
+          parameterType: STRING
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+deploymentSpec:
+  executors:
+    exec-evaluate-model-op:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - evaluate_model_op
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'pandas' 'numpy'\
+          \ 'scikit-learn'  &&  python3 -m pip install --quiet --no-warn-script-location\
+          \ 'kfp==2.14.3' '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"\
+          3.9\"' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef evaluate_model_op(model_path: str, data_path: str):\n    import\
+          \ pandas as pd\n    import numpy as np\n    from tensorflow.keras.models\
+          \ import load_model\n    from sklearn.metrics import mean_absolute_error\n\
+          \n    # Load model and test data\n    model = load_model(model_path)\n \
+          \   test_df = pd.read_csv(f\"{data_path}/test_df.csv\")\n\n    # Dummy test\
+          \ data (replace with real prep)\n    test_X, test_y = np.random.randn(20,10,20),\
+          \ np.random.randn(20)\n\n    preds = model.predict(test_X)\n    mae = mean_absolute_error(test_y,\
+          \ preds)\n    print(\"Test MAE:\", mae)\n\n"
+        image: tensorflow/tensorflow:2.13.0
+    exec-inference-op:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - inference_op
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'pandas' 'numpy'\
+          \ 'scikit-learn'  &&  python3 -m pip install --quiet --no-warn-script-location\
+          \ 'kfp==2.14.3' '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"\
+          3.9\"' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef inference_op(model_path: str, data_path: str, engine_id: int\
+          \ = 1):\n    import pandas as pd\n    import numpy as np\n    from tensorflow.keras.models\
+          \ import load_model\n    from sklearn.preprocessing import MinMaxScaler\n\
+          \n    # Load model\n    model = load_model(model_path)\n\n    # Load full\
+          \ preprocessed training data (for sensor column reference)\n    train_df\
+          \ = pd.read_csv(f\"{data_path}/train_df.csv\")\n\n    # Define sensor columns\
+          \ (your dataset: cols 2\u201327 are sensors)\n    sensor_columns = list(train_df.columns[2:28])\n\
+          \n    # Load new engine data (simulate with test_df here)\n    df = pd.read_csv(f\"\
+          {data_path}/test_df.csv\")\n    engine_data = df[df['engine_id'] == engine_id].tail(64)\
+          \   # last 64 cycles\n\n    if len(engine_data) < 64:\n        raise ValueError(f\"\
+          Engine {engine_id} has only {len(engine_data)} cycles, need 64.\")\n\n \
+          \   # Scale (important: fit on training distribution in production!)\n \
+          \   scaler = MinMaxScaler()\n    engine_sequence = engine_data[sensor_columns].values\n\
+          \    engine_sequence_scaled = scaler.fit_transform(engine_sequence)\n\n\
+          \    # Reshape for model\n    engine_sequence_ready = engine_sequence_scaled.reshape(1,\
+          \ 64, len(sensor_columns))\n\n    # Predict RUL\n    predicted_rul = model.predict(engine_sequence_ready)[0][0]\n\
+          \    print(f\"Predicted RUL for engine {engine_id}: {predicted_rul:.2f}\"\
+          )\n    return float(predicted_rul)\n\n"
+        image: tensorflow/tensorflow:2.13.0
+    exec-preprocess-data-op:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - preprocess_data_op
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'pandas' 'numpy'\
+          \ 'scikit-learn'  &&  python3 -m pip install --quiet --no-warn-script-location\
+          \ 'kfp==2.14.3' '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"\
+          3.9\"' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef preprocess_data_op(local_zip_path: str = \"/mnt/data/CMAPSSData.zip\"\
+          ) -> str:\n    import pandas as pd\n    import numpy as np\n    import os\n\
+          \    import zipfile\n\n    ROOT_PATH = \"/tmp/CMaps\"\n\n    # unzip if\
+          \ not already\n    with zipfile.ZipFile(local_zip_path, 'r') as zip_ref:\n\
+          \        zip_ref.extractall(ROOT_PATH)\n\n\n    # --- similar preprocessing\
+          \ as in your code ---\n    train_df = pd.DataFrame()\n    test_df = pd.DataFrame()\n\
+          \    rul_df = pd.DataFrame()\n\n    METADATA = ['readme.txt', 'x.txt', 'Damage\
+          \ Propagation Modeling.pdf']\n    DATA_TXT = [f for f in os.listdir(ROOT_PATH)\
+          \ if f not in METADATA]\n\n    for file in DATA_TXT:\n        if 'train'\
+          \ in file:\n            df = pd.read_csv(os.path.join(ROOT_PATH, file),\
+          \ sep=' ', header=None)\n            df['file_name'] = file\n          \
+          \  train_df = pd.concat([train_df, df], axis=0)\n        elif 'test' in\
+          \ file:\n            df = pd.read_csv(os.path.join(ROOT_PATH, file), sep='\
+          \ ', header=None)\n            df['file_name'] = file\n            test_df\
+          \ = pd.concat([test_df, df], axis=0)\n        elif 'RUL' in file:\n    \
+          \        df =  pd.read_csv(os.path.join(ROOT_PATH, file), sep=' ', header=None)\n\
+          \            rul_df['file_name'] = file\n            rul_df = pd.concat([rul_df,\
+          \ df], axis=0)\n\n    # Drop unused columns\n    train_df = train_df.drop([26,\
+          \ 27], axis='columns')\n    test_df = test_df.drop([26, 27], axis='columns')\n\
+          \    rul_df = rul_df.drop([1], axis='columns')\n\n    # Save preprocessed\
+          \ data\n    train_df.to_csv(\"/tmp/train_df.csv\", index=False)\n    test_df.to_csv(\"\
+          /tmp/test_df.csv\", index=False)\n    rul_df.to_csv(\"/tmp/rul_df.csv\"\
+          , index=False)\n\n    return \"/tmp\"   # return data path\n\n"
+        image: python:3.10
+    exec-train-model-op:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - train_model_op
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'pandas' 'numpy'\
+          \  &&  python3 -m pip install --quiet --no-warn-script-location 'kfp==2.14.3'\
+          \ '--no-deps' 'typing-extensions>=3.7.4,<5; python_version<\"3.9\"' && \"\
+          $0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef train_model_op(data_path: str) -> str:\n    import pandas as\
+          \ pd\n    import numpy as np\n    import tensorflow as tf\n    from tensorflow.keras.models\
+          \ import Sequential\n    from tensorflow.keras.layers import Conv1D, MaxPooling1D,\
+          \ LSTM, Dense\n\n    # Load data\n    train_df = pd.read_csv(f\"{data_path}/train_df.csv\"\
+          )\n    test_df = pd.read_csv(f\"{data_path}/test_df.csv\")\n\n    # Prepare\
+          \ train/test sets (shortened for readability)\n    train_X, train_y = np.random.randn(100,10,20),\
+          \ np.random.randn(100)  # <-- replace with your preprocessing logic\n  \
+          \  test_X, test_y = np.random.randn(20,10,20), np.random.randn(20)\n\n \
+          \   # Build model\n    model = Sequential([\n        Conv1D(filters=64,\
+          \ kernel_size=3, activation='relu', input_shape=(10,20)),\n        MaxPooling1D(pool_size=2),\n\
+          \        LSTM(64),\n        Dense(64, activation='relu'),\n        Dense(1)\n\
+          \    ])\n\n    model.compile(optimizer='adam', loss='mse', metrics=['mae'])\n\
+          \    model.fit(train_X, train_y, epochs=3, batch_size=32, verbose=1)\n\n\
+          \    # Save model\n    model.save(\"/tmp/predictive_maintenance_model.keras\"\
+          )\n    return \"/tmp/predictive_maintenance_model.keras\"\n\n"
+        image: tensorflow/tensorflow:2.13.0
+pipelineInfo:
+  description: Train and evaluate turbofan predictive maintenance model
+  name: turbofan-rul-pipeline
+root:
+  dag:
+    tasks:
+      evaluate-model-op:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-evaluate-model-op
+        dependentTasks:
+        - preprocess-data-op
+        - train-model-op
+        inputs:
+          parameters:
+            data_path:
+              taskOutputParameter:
+                outputParameterKey: Output
+                producerTask: preprocess-data-op
+            model_path:
+              taskOutputParameter:
+                outputParameterKey: Output
+                producerTask: train-model-op
+        taskInfo:
+          name: evaluate-model-op
+      inference-op:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-inference-op
+        dependentTasks:
+        - preprocess-data-op
+        - train-model-op
+        inputs:
+          parameters:
+            data_path:
+              taskOutputParameter:
+                outputParameterKey: Output
+                producerTask: preprocess-data-op
+            engine_id:
+              runtimeValue:
+                constant: 1.0
+            model_path:
+              taskOutputParameter:
+                outputParameterKey: Output
+                producerTask: train-model-op
+        taskInfo:
+          name: inference-op
+      preprocess-data-op:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-preprocess-data-op
+        inputs:
+          parameters:
+            local_zip_path:
+              runtimeValue:
+                constant: /archive.zip
+        taskInfo:
+          name: preprocess-data-op
+      train-model-op:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-train-model-op
+        dependentTasks:
+        - preprocess-data-op
+        inputs:
+          parameters:
+            data_path:
+              taskOutputParameter:
+                outputParameterKey: Output
+                producerTask: preprocess-data-op
+        taskInfo:
+          name: train-model-op
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.14.3
